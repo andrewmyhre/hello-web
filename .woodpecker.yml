@@ -103,28 +103,31 @@ steps:
   # through the in-cluster Services. Main only; pipeline_test.go pins the
   # filter, the depends_on and the file list.
   #
-  # Namespace, RBAC, Postgres, Redis and the sealed secrets are never applied
-  # here; they stay one-time admin applies (deploy/dev/README.md).
+  # Postgres, Redis and the sealed secrets are never applied here; they stay
+  # one-time admin applies (deploy/dev/README.md).
   #
-  # No kubeconfig and no secret: the step runs as the hello-web-deployer
-  # ServiceAccount, whose Role (deploy/dev/rbac.yaml) allows only what
-  # `kubectl apply` of these three files and `rollout status` need, and
-  # kubectl finds the mounted token on its own.
+  # The step deploys as the `deployer` account in hello-web-dev, which can act
+  # in that namespace only. The homelab repo creates both (k8s-apps/projects).
+  # Its token is the Woodpecker secret dev_deploy_token, push events only.
   - name: deploy-dev
     image: alpine/k8s:1.37.1
     depends_on: [build-api, build-ui]
     when:
       - event: push
         branch: main
-    backend_options:
-      kubernetes:
-        serviceAccountName: hello-web-deployer
     environment:
       REGISTRY: 192.168.0.10:30500
       NAMESPACE: hello-web-dev
+      DEPLOY_TOKEN:
+        from_secret: dev_deploy_token
     commands:
       - |
         set -eu
+        export KUBECONFIG=$(mktemp)
+        kubectl config set-cluster homelab --server=https://kubernetes.default.svc --certificate-authority=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        kubectl config set-credentials deployer --token="$${DEPLOY_TOKEN}"
+        kubectl config set-context deploy --cluster=homelab --user=deployer
+        kubectl config use-context deploy
         TAG="$${CI_COMMIT_SHA}"
         OUT=$(mktemp -d)
         for f in api.yaml ui.yaml ingress.yaml; do
