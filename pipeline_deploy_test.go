@@ -6,18 +6,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"go.yaml.in/yaml/v3"
 )
 
 // appManifests is every file deploy-dev applies, and the only ones it may:
-// the namespace, RBAC, data stores and sealed secrets stay one-time admin
+// the data stores and sealed secrets stay one-time admin
 // applies (deploy/dev/README.md).
 var appManifests = []string{"api.yaml", "ui.yaml", "ingress.yaml"}
 
 // TestDeployDevAppliesOnlyTheAppManifests pins the apply: deploy-dev renders
 // exactly the app manifests and applies exactly those rendered copies, never
-// deploy/dev itself (which would apply the placeholder tag, the RBAC and the
+// deploy/dev itself (which would apply the placeholder tag and the
 // secrets) and never `set image` alone, which would leave env and spec
 // changes off the cluster.
 func TestDeployDevAppliesOnlyTheAppManifests(t *testing.T) {
@@ -112,85 +110,5 @@ func TestBuildUIStep(t *testing.T) {
 		if !strings.Contains(cmds, w) {
 			t.Errorf("build-ui commands are missing %q", w)
 		}
-	}
-}
-
-// rbacRule is one rule of a Role.
-type rbacRule struct {
-	APIGroups     []string `yaml:"apiGroups"`
-	Resources     []string `yaml:"resources"`
-	ResourceNames []string `yaml:"resourceNames"`
-	Verbs         []string `yaml:"verbs"`
-}
-
-// TestDeployerRole pins deploy/dev/rbac.yaml's Role to exactly what
-// deploy-dev needs: read and create on Deployments, Services and Ingresses,
-// patch only on the named app objects (create cannot take resourceNames),
-// read on ReplicaSets and Pods, and nothing else (no Secrets, PVCs, Roles,
-// RoleBindings or Namespaces, no delete, no wildcard).
-func TestDeployerRole(t *testing.T) {
-	data, err := os.ReadFile("deploy/dev/rbac.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rules []rbacRule
-	roles := 0
-	dec := yaml.NewDecoder(strings.NewReader(string(data)))
-	for {
-		var doc struct {
-			Kind  string     `yaml:"kind"`
-			Rules []rbacRule `yaml:"rules"`
-		}
-		if err := dec.Decode(&doc); err != nil {
-			break
-		}
-		if doc.Kind == "Role" {
-			roles++
-			rules = doc.Rules
-		}
-	}
-	if roles != 1 {
-		t.Fatalf("deploy/dev/rbac.yaml has %d Roles, want 1", roles)
-	}
-
-	// group/resource -> verb -> names ("" for any name).
-	got := map[string]map[string][]string{}
-	for _, r := range rules {
-		for _, g := range r.APIGroups {
-			for _, res := range r.Resources {
-				k := g + "/" + res
-				if got[k] == nil {
-					got[k] = map[string][]string{}
-				}
-				for _, v := range r.Verbs {
-					if len(r.ResourceNames) == 0 {
-						got[k][v] = append(got[k][v], "")
-					} else {
-						got[k][v] = append(got[k][v], r.ResourceNames...)
-					}
-				}
-			}
-		}
-	}
-	read := []string{"get", "list", "watch"}
-	want := map[string]map[string][]string{}
-	for k, patch := range map[string][]string{
-		"apps/deployments":            {"hello-web-api", "hello-web-ui"},
-		"/services":                   {"hello-web-api", "hello-web-ui"},
-		"networking.k8s.io/ingresses": {"hello-web"},
-	} {
-		want[k] = map[string][]string{"create": {""}, "patch": patch}
-		for _, v := range read {
-			want[k][v] = []string{""}
-		}
-	}
-	for _, k := range []string{"apps/replicasets", "/pods"} {
-		want[k] = map[string][]string{}
-		for _, v := range read {
-			want[k][v] = []string{""}
-		}
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("deployer Role grants\n  %v\nwant exactly\n  %v", got, want)
 	}
 }

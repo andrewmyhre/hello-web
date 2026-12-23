@@ -77,8 +77,9 @@ func pipelineStepNamed(t *testing.T, name string) pipelineStep {
 // TestDeployDevStep pins the dev rollout: deploy-dev must run only on a push
 // to main (the workflow `when:` also admits pull_request, so this filter is
 // what keeps a pull request from deploying), wait for build-api and build-ui
-// so the images it rolls out exist, run as the narrow hello-web-deployer
-// ServiceAccount rather than the namespace default, render the commit's tag
+// so the images it rolls out exist, deploy with the
+// namespace-scoped token rather than a ServiceAccount from the woodpecker
+// namespace (any repo's pipeline can use those), render the commit's tag
 // into the app manifests and apply them, wait for both rollouts, and fail
 // the pipeline (exit non-zero) unless the smoke checks return 200.
 // TestDeployDevAppliesOnlyTheAppManifests pins the apply itself.
@@ -96,8 +97,12 @@ func TestDeployDevStep(t *testing.T) {
 		}
 	}
 
-	if got := step.Backend.Kubernetes.ServiceAccountName; got != "hello-web-deployer" {
-		t.Errorf("deploy-dev serviceAccountName = %q, want hello-web-deployer", got)
+	if got := step.Backend.Kubernetes.ServiceAccountName; got != "" {
+		t.Errorf("deploy-dev serviceAccountName = %q, want none", got)
+	}
+	wantToken := map[string]any{"from_secret": "dev_deploy_token"}
+	if got := step.Environment["DEPLOY_TOKEN"]; !reflect.DeepEqual(got, wantToken) {
+		t.Errorf("deploy-dev DEPLOY_TOKEN = %v, want %v", got, wantToken)
 	}
 
 	if got := step.Environment["REGISTRY"]; got != "192.168.0.10:30500" {
@@ -110,6 +115,7 @@ func TestDeployDevStep(t *testing.T) {
 	cmds := strings.Join(step.Commands, "\n")
 	for _, w := range []string{
 		"set -eu",
+		`--token="$${DEPLOY_TOKEN}"`,
 		`TAG="$${CI_COMMIT_SHA}"`,
 		`sed "s#:set-by-pipeline#:$${TAG}#"`,
 		`grep -q "image: $${REGISTRY}/hello-web-api:$${TAG}"`,
